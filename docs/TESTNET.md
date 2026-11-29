@@ -27,7 +27,7 @@ See [README — Headless](../README.md#headless--linux-auto-start) for a systemd
 
 Keep `tn_backend = "cpu"` on the current public testnet.
 
-Large two-site products are multiplied on the GPU, and bond splits use a randomized SVD. On the saturated 20-qubit circuit at χ=128 the χ cut is flat, so after the range finder the split falls back to a CPU f64 SVD. The published result stays the snap `(16861, 0)`. A release build of that circuit takes about 580 ms on the current CPU path and about 520–740 ms on the GPU path. The earlier full-SVD CPU run of the same circuit took about 370 ms, and neither current path beats it.
+Large two-site products are multiplied on the GPU. Bond splits of any sweep that produces a result use a CPU f64 SVD on both backends: wqc-core runs a task at the χ it names and fails a split that would drop weight, and neither the GPU split nor the randomized SVD reports what it drops. Only the trace sweep of an exact contraction tree still uses them.
 
 ## Environment (injected when mining)
 
@@ -47,7 +47,7 @@ Optional env vars set **before** launching `wqc-miner` are forwarded when presen
 
 | Variable | Forwarded to | Notes |
 |----------|--------------|-------|
-| `WQC_MPS_MAX_BOND_DIM` | `wqc-core` | Default `128` in core — see [`wqc-core` `doc/tn-engine.md`](https://github.com/world-qc/wqc-core/blob/main/doc/tn-engine.md) |
+| `WQC_MPS_MAX_BOND_DIM` | `wqc-core` | This node's χ limit, `512` when unset; a task asking for more is refused and goes to another node — see [`wqc-core` `doc/tn-engine.md`](https://github.com/world-qc/wqc-core/blob/main/doc/tn-engine.md) |
 | `WQC_PCS_MEMORY_POLICY` | `wqc-core` | `spill` required for PCS open-call bids |
 | `WQC_PCS_MMCS_GROUP_CHUNK` | `wqc-core` | PCS prove chunk size |
 | `WQC_PCS_MEMORY_ESTIMATE_SCALE` | `wqc-core` | Memory estimate scale |
