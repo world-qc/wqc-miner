@@ -26,7 +26,14 @@ impl DataLayout {
     /// files an older miner wrote with the umask.
     pub fn ensure_dirs(&self) -> anyhow::Result<()> {
         let keys = self.root.join("keys");
-        std::fs::create_dir_all(&keys)?;
+        std::fs::create_dir_all(&self.root)?;
+        // Created owner-only, so it is never open between creation and restrict.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        if !keys.is_dir() {
+            builder.create(&keys)?;
+        }
         std::fs::create_dir_all(self.root.join("logs"))?;
         restrict(&keys, 0o700)?;
         for path in [self.node_private_key_path(), self.settings_path()] {
@@ -132,6 +139,25 @@ mod tests {
         MinerSettings::default().save(&layout).unwrap();
         assert_eq!(mode(&layout.root.join("keys")), 0o700);
         assert_eq!(mode(&layout.node_private_key_path()), 0o600);
+        assert_eq!(mode(&layout.settings_path()), 0o600);
+    }
+
+    // A save while running (admin PUT /api/settings) does not pass through
+    // ensure_dirs: rewriting an existing file makes it private too.
+    #[test]
+    fn a_rewritten_settings_file_is_private() {
+        let root = TempRoot::new("rewrite");
+        let layout = DataLayout {
+            root: root.0.clone(),
+        };
+        std::fs::create_dir_all(&layout.root).unwrap();
+        std::fs::write(layout.settings_path(), "x").unwrap();
+        std::fs::set_permissions(
+            layout.settings_path(),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        MinerSettings::default().save(&layout).unwrap();
         assert_eq!(mode(&layout.settings_path()), 0o600);
     }
 
