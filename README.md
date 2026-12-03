@@ -56,6 +56,8 @@ Contents:
 - `wqc-core.sock` — Unix socket (macOS/Linux only)
 - `node.db` — SQLite state for `wqc-node`
 
+On macOS and Linux, `keys/` is owner-only (`0700`), and `keys/node_private_key.b64` and `settings.toml` are owner read/write (`0600`). The miner sets these at every start, so files from older versions are tightened too.
+
 On first launch, `settings.toml` is created automatically with defaults. To pre-seed or edit by hand:
 
 ```bash
