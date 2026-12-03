@@ -133,7 +133,7 @@ A browser can send requests to localhost from any page, so the API also refuses 
 - its `Host` is not `127.0.0.1`, `localhost` or `[::1]` (any port, so an SSH tunnel works), which stops DNS rebinding; or
 - it carries an `Origin` other than `http://` plus that `Host`, which stops another site's page from changing settings, starting or stopping mining, or reading logs over the WebSocket.
 
-Clients that are not browsers, such as `curl`, send no `Origin` and are not affected.
+Clients that are not browsers, such as `curl`, send no `Origin` and are not affected. A refused request is logged with its `Host` and `Origin`. If you put a reverse proxy in front of the port, have it pass `Host: 127.0.0.1:<port>` and open the UI over `http://` on that name; otherwise every request gets 403.
 
 | Method | Path | Description |
 |--------|------|-------------|

@@ -60,24 +60,31 @@ pub fn router(state: AdminState) -> Router {
 ///   cross-origin requests, including bodyless POSTs and WebSocket upgrades
 ///   that CORS does not stop. A client that is not a browser (curl) sends
 ///   none and passes.
+///
+/// HTTP/2 carries the host in `:authority`, not `Host`; it is read from the
+/// request URI when `Host` is absent.
 async fn same_origin(req: Request, next: Next) -> Response {
-    let headers = req.headers();
-    let host = headers
-        .get(header::HOST)
-        .and_then(|v| v.to_str().ok())
-        .filter(|host| is_loopback_host(host));
-    let Some(host) = host else {
-        return forbidden("Host is not this machine's loopback address");
+    let origin = req.headers().get(header::ORIGIN).map(|v| v.to_str());
+    let Some(host) = request_host(&req).filter(|host| is_loopback_host(host)) else {
+        return forbidden("Host is not this machine's loopback address", &req);
     };
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let same = origin
-            .to_str()
-            .is_ok_and(|origin| origin.eq_ignore_ascii_case(&format!("http://{host}")));
+    if let Some(origin) = origin {
+        let same =
+            origin.is_ok_and(|origin| origin.eq_ignore_ascii_case(&format!("http://{host}")));
         if !same {
-            return forbidden("request from another origin");
+            return forbidden("request from another origin", &req);
         }
     }
     next.run(req).await
+}
+
+/// The host the request was sent to: `Host`, or the URI's authority (HTTP/2's
+/// `:authority`) when there is no `Host`.
+fn request_host(req: &Request) -> Option<&str> {
+    req.headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| req.uri().authority().map(|a| a.as_str()))
 }
 
 /// Whether a `Host` header names a loopback address: `127.0.0.1`,
@@ -85,8 +92,9 @@ async fn same_origin(req: Request, next: Next) -> Response {
 fn is_loopback_host(host: &str) -> bool {
     let name = match host.strip_prefix('[') {
         Some(rest) => match rest.split_once(']') {
-            Some((name, "")) => name,
-            Some((name, tail)) if tail.strip_prefix(':').is_some_and(is_port) => name,
+            // Only IPv6 is written in brackets.
+            Some(("::1", "")) => return true,
+            Some(("::1", tail)) => return tail.strip_prefix(':').is_some_and(is_port),
             _ => return false,
         },
         None => match host.split_once(':') {
@@ -95,7 +103,7 @@ fn is_loopback_host(host: &str) -> bool {
             None => host,
         },
     };
-    ["127.0.0.1", "localhost", "::1"]
+    ["127.0.0.1", "localhost"]
         .iter()
         .any(|loopback| name.eq_ignore_ascii_case(loopback))
 }
@@ -104,7 +112,21 @@ fn is_port(digits: &str) -> bool {
     !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn forbidden(reason: &str) -> Response {
+/// Logs the refusal with the request's `Host` and `Origin` (neither is
+/// secret), so an operator whose proxy or tunnel rewrites them can see why.
+fn forbidden(reason: &str, req: &Request) -> Response {
+    let header = |name| {
+        req.headers()
+            .get(name)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned())
+    };
+    tracing::warn!(
+        host = ?header(header::HOST),
+        origin = ?header(header::ORIGIN),
+        "admin API refused {} {}: {reason}",
+        req.method(),
+        req.uri().path()
+    );
     ApiError {
         status: StatusCode::FORBIDDEN,
         message: format!("admin API: {reason}"),
@@ -403,6 +425,21 @@ mod tests {
             status(reqwest::Method::GET, port, &upgrade).await,
             StatusCode::FORBIDDEN
         );
+        // A plain-http page elsewhere, and another port on this machine (any
+        // other local service's page), are other origins too.
+        for origin in [
+            "http://evil.example".to_string(),
+            format!("http://evil.example:{port}"),
+            format!("http://127.0.0.1:{}", port.wrapping_add(1)),
+            format!("http://localhost:{port}"),
+            format!("https://127.0.0.1:{port}"),
+        ] {
+            assert_eq!(
+                status(reqwest::Method::PUT, port, &[("origin", origin.clone())]).await,
+                StatusCode::FORBIDDEN,
+                "{origin}"
+            );
+        }
         // A sandboxed frame or a file sends "null".
         let null = ("origin", "null".to_string());
         assert_eq!(
@@ -452,6 +489,74 @@ mod tests {
         );
     }
 
+    /// The admin router itself, with a supervisor that has no binaries,
+    /// served on an ephemeral loopback port. The requests made against it do
+    /// not touch the data directory, so it points at one that does not exist.
+    async fn admin_server() -> u16 {
+        let layout = DataLayout {
+            root: std::env::temp_dir().join("wqc-miner-admin-test-unused"),
+        };
+        let settings = crate::config::MinerSettings::default();
+        let supervisor =
+            Supervisor::new(layout.clone(), settings.clone(), String::new(), None, None);
+        let app = router(AdminState {
+            layout,
+            settings: Arc::new(RwLock::new(settings)),
+            supervisor: Arc::new(RwLock::new(supervisor)),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    }
+
+    // The guard is on the admin router, not only on the test router above.
+    #[tokio::test]
+    async fn the_admin_router_is_guarded() {
+        let port = admin_server().await;
+        let get = |path: &'static str, origin: Option<String>| async move {
+            let mut req = reqwest::Client::new().get(format!("http://127.0.0.1:{port}{path}"));
+            if let Some(origin) = origin {
+                req = req.header("origin", origin);
+            }
+            req.send().await.unwrap().status().as_u16()
+        };
+        for path in ["/", "/api/settings"] {
+            assert_eq!(
+                get(path, Some("https://evil.example".into())).await,
+                403,
+                "{path}"
+            );
+            assert_eq!(
+                get(path, Some(format!("http://127.0.0.1:{port}"))).await,
+                200,
+                "{path}"
+            );
+            assert_eq!(get(path, None).await, 200, "{path}");
+        }
+    }
+
+    #[test]
+    fn host_from_header_or_http2_authority() {
+        let req = |uri: &str, host: Option<&str>| {
+            let mut req = axum::http::Request::builder().uri(uri);
+            if let Some(host) = host {
+                req = req.header("host", host);
+            }
+            req.body(axum::body::Body::empty()).unwrap()
+        };
+        assert_eq!(
+            request_host(&req("/api/status", Some("127.0.0.1:3000"))),
+            Some("127.0.0.1:3000")
+        );
+        // HTTP/2 sends no Host; the authority is in the URI.
+        assert_eq!(
+            request_host(&req("http://127.0.0.1:3000/api/status", None)),
+            Some("127.0.0.1:3000")
+        );
+        assert_eq!(request_host(&req("/api/status", None)), None);
+    }
+
     #[test]
     fn loopback_host_names() {
         for host in [
@@ -473,6 +578,8 @@ mod tests {
             "127.0.0.1:3000x",
             "::1",
             "[::1]x",
+            "[127.0.0.1]",
+            "[localhost]:3000",
             "0.0.0.0:3000",
             "",
         ] {
