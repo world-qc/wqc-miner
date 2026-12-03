@@ -128,6 +128,13 @@ For local builds, place sibling binaries next to the launcher, set `WQC_MINER_BI
 
 The admin API **binds to localhost and has no authentication** — anything that can reach the port can rewrite settings and control mining. Do not expose the port.
 
+A browser can send requests to localhost from any page, so the API also refuses a request (403) when:
+
+- its `Host` is not `127.0.0.1`, `localhost` or `[::1]` (any port, so an SSH tunnel works), which stops DNS rebinding; or
+- it carries an `Origin` other than `http://` plus that `Host`, which stops another site's page from changing settings, starting or stopping mining, or reading logs over the WebSocket.
+
+Clients that are not browsers, such as `curl`, send no `Origin` and are not affected.
+
 | Method | Path | Description |
 |--------|------|-------------|
 | GET | `/` | Bundled admin UI (assets under `/static`) |

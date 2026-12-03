@@ -2,11 +2,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{
+    extract::Request,
     extract::{
         ws::{Message, WebSocket},
         Query, State, WebSocketUpgrade,
     },
-    http::StatusCode,
+    http::{header, StatusCode},
+    middleware::{self, Next},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
     Json, Router,
@@ -14,7 +16,6 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use tokio::sync::RwLock;
-use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 use crate::config::{SettingsUpdate, SettingsView};
@@ -42,8 +43,74 @@ pub fn router(state: AdminState) -> Router {
         .route("/api/node-status", get(api_node_status))
         .route("/api/logs/ws", get(api_logs_ws))
         .nest_service("/static", ServeDir::new(static_dir))
-        .layer(CorsLayer::permissive())
+        .layer(middleware::from_fn(same_origin))
         .with_state(state)
+}
+
+/// Refuses a request that a web page other than the admin UI made, or that
+/// reached this port under a name other than a loopback one. The API has no
+/// authentication (README "Admin API"), and a browser lets any page send
+/// requests to 127.0.0.1, so this is what keeps a page the operator opens
+/// elsewhere from changing settings, starting or stopping mining, or reading
+/// logs:
+/// - The `Host` name must be `127.0.0.1`, `localhost` or `[::1]`, on any port
+///   (an SSH tunnel may forward another one). A DNS-rebinding page reaches
+///   127.0.0.1 under its own name.
+/// - `Origin`, when present, must be this host. Browsers send it on
+///   cross-origin requests, including bodyless POSTs and WebSocket upgrades
+///   that CORS does not stop. A client that is not a browser (curl) sends
+///   none and passes.
+async fn same_origin(req: Request, next: Next) -> Response {
+    let headers = req.headers();
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .filter(|host| is_loopback_host(host));
+    let Some(host) = host else {
+        return forbidden("Host is not this machine's loopback address");
+    };
+    if let Some(origin) = headers.get(header::ORIGIN) {
+        let same = origin
+            .to_str()
+            .is_ok_and(|origin| origin.eq_ignore_ascii_case(&format!("http://{host}")));
+        if !same {
+            return forbidden("request from another origin");
+        }
+    }
+    next.run(req).await
+}
+
+/// Whether a `Host` header names a loopback address: `127.0.0.1`,
+/// `localhost` or `[::1]`, with or without a port.
+fn is_loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((name, "")) => name,
+            Some((name, tail)) if tail.strip_prefix(':').is_some_and(is_port) => name,
+            _ => return false,
+        },
+        None => match host.split_once(':') {
+            Some((name, port)) if is_port(port) => name,
+            Some(_) => return false,
+            None => host,
+        },
+    };
+    ["127.0.0.1", "localhost", "::1"]
+        .iter()
+        .any(|loopback| name.eq_ignore_ascii_case(loopback))
+}
+
+fn is_port(digits: &str) -> bool {
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn forbidden(reason: &str) -> Response {
+    ApiError {
+        status: StatusCode::FORBIDDEN,
+        message: format!("admin API: {reason}"),
+        code: None,
+    }
+    .into_response()
 }
 
 async fn index() -> Html<&'static str> {
@@ -276,5 +343,140 @@ impl IntoResponse for ApiError {
             body["code"] = serde_json::json!(code);
         }
         (self.status, Json(body)).into_response()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A router with the admin API's guard over a handler that answers 200
+    /// to every method, served on an ephemeral loopback port.
+    async fn guarded_server() -> u16 {
+        async fn ok() -> &'static str {
+            "ok"
+        }
+        let app = Router::new()
+            .route("/api/x", get(ok).put(ok).post(ok))
+            .layer(middleware::from_fn(same_origin));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        port
+    }
+
+    async fn status(method: reqwest::Method, port: u16, headers: &[(&str, String)]) -> StatusCode {
+        let mut req =
+            reqwest::Client::new().request(method, format!("http://127.0.0.1:{port}/api/x"));
+        for (name, value) in headers {
+            req = req.header(*name, value);
+        }
+        StatusCode::from_u16(req.send().await.unwrap().status().as_u16()).unwrap()
+    }
+
+    // A page on another site reaches the API with its own Origin: refused for
+    // every method, including a bodyless POST and a WebSocket upgrade, which
+    // CORS does not stop.
+    #[tokio::test]
+    async fn another_origin_is_refused() {
+        let port = guarded_server().await;
+        let evil = ("origin", "https://evil.example".to_string());
+        for method in [
+            reqwest::Method::GET,
+            reqwest::Method::PUT,
+            reqwest::Method::POST,
+        ] {
+            assert_eq!(
+                status(method.clone(), port, std::slice::from_ref(&evil)).await,
+                StatusCode::FORBIDDEN,
+                "{method}"
+            );
+        }
+        let upgrade = [
+            evil.clone(),
+            ("connection", "Upgrade".to_string()),
+            ("upgrade", "websocket".to_string()),
+            ("sec-websocket-version", "13".to_string()),
+            ("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==".to_string()),
+        ];
+        assert_eq!(
+            status(reqwest::Method::GET, port, &upgrade).await,
+            StatusCode::FORBIDDEN
+        );
+        // A sandboxed frame or a file sends "null".
+        let null = ("origin", "null".to_string());
+        assert_eq!(
+            status(reqwest::Method::POST, port, &[null]).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // A DNS-rebinding page reaches 127.0.0.1 under its own name.
+    #[tokio::test]
+    async fn another_host_name_is_refused() {
+        let port = guarded_server().await;
+        let host = ("host", format!("evil.example:{port}"));
+        assert_eq!(
+            status(reqwest::Method::GET, port, &[host]).await,
+            StatusCode::FORBIDDEN
+        );
+        let host = ("host", format!("evil.example:{port}"));
+        let origin = ("origin", format!("http://evil.example:{port}"));
+        assert_eq!(
+            status(reqwest::Method::PUT, port, &[host, origin]).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    // The admin UI's own requests, a tunnel on another port, and a client that
+    // sends no Origin (curl) pass.
+    #[tokio::test]
+    async fn the_admin_ui_and_curl_pass() {
+        let port = guarded_server().await;
+        let origin = ("origin", format!("http://127.0.0.1:{port}"));
+        assert_eq!(
+            status(reqwest::Method::PUT, port, &[origin]).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(reqwest::Method::POST, port, &[]).await,
+            StatusCode::OK
+        );
+        let tunnel = [
+            ("host", "localhost:8080".to_string()),
+            ("origin", "http://localhost:8080".to_string()),
+        ];
+        assert_eq!(
+            status(reqwest::Method::PUT, port, &tunnel).await,
+            StatusCode::OK
+        );
+    }
+
+    #[test]
+    fn loopback_host_names() {
+        for host in [
+            "127.0.0.1",
+            "127.0.0.1:3000",
+            "localhost:3000",
+            "LOCALHOST",
+            "[::1]",
+            "[::1]:3000",
+        ] {
+            assert!(is_loopback_host(host), "{host}");
+        }
+        for host in [
+            "evil.example",
+            "evil.example:3000",
+            "127.0.0.1.evil.example",
+            "localhost.evil.example:3000",
+            "127.0.0.1:",
+            "127.0.0.1:3000x",
+            "::1",
+            "[::1]x",
+            "0.0.0.0:3000",
+            "",
+        ] {
+            assert!(!is_loopback_host(host), "{host}");
+        }
     }
 }
