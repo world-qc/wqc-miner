@@ -156,9 +156,9 @@ Open `http://127.0.0.1:3000`, select a network, configure credentials, then **St
 | [`.github/workflows/ci.yml`](.github/workflows/ci.yml) | push / PR to `main` | `cargo fmt`, `clippy`, `build`, `test` |
 | [`.github/workflows/release.yml`](.github/workflows/release.yml) | tag `vMAJOR.MINOR.PATCH` or manual dispatch | Bundled zip / dmg / tar.gz → GitHub Releases |
 
-**Version tags** use SemVer with a leading `v`, matching `Cargo.toml` `version` (e.g. `0.1.0` → tag `v0.1.0`). The release workflow checks that the tag equals `v` + `[package].version` before building. While still in `0.y.z`, MINOR may include breaking changes; PATCH is for compatible fixes. This version is the **release bundle**, not a lockstep with `wqc-core` / `wqc-node` crate versions.
+**Version tags** use SemVer with a leading `v`, matching `Cargo.toml` `version` (e.g. `0.1.0` → tag `v0.1.0`). The release workflow checks that the tag equals `v` + `[package].version` before building. While still in `0.y.z`, MINOR may include breaking changes; PATCH is for compatible fixes. This version is the **release bundle**. The sibling crates are not released on their own and their crate versions are not maintained.
 
-Release builds check out sibling repos (`wqc-core`, `wqc-node`, `wqc-stark-engine`) so `wqc-core`'s `[patch]` for `wqc-stark-engine` resolves. `wqc-core` is built with `--features webgpu`.
+Release builds check out sibling repos (`wqc-core`, `wqc-node`, `wqc-stark-engine`) so `wqc-core`'s `[patch]` for `wqc-stark-engine` resolves. The workflow resolves each sibling's `main` once, builds every target from those commits, and lists them under "Built from" in the release notes. `wqc-core` is built with `--features webgpu`.
 
 The two macOS arches build in separate jobs, and a third job joins them with `lipo`, then signs and notarizes the app. A manual dispatch with `publish` unchecked builds every asset without publishing a release, so a change to the workflow can be tried on a branch: `gh workflow run release.yml --ref <branch> -f tag=v<version in Cargo.toml> -f publish=false`.
 

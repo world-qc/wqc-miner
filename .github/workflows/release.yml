@@ -34,12 +34,44 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.value }}
+      core_sha: ${{ steps.siblings.outputs.core }}
+      node_sha: ${{ steps.siblings.outputs.node }}
+      stark_sha: ${{ steps.siblings.outputs.stark }}
     steps:
       - name: Checkout wqc-miner
         uses: actions/checkout@v4
         with:
           # Tag push: the tagged commit. workflow_dispatch: the run's SHA.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || github.ref }}
+
+      # The sibling crates are not released on their own: the release names
+      # them by commit. Resolve main once here so that every build job checks
+      # out the same commits, and the release notes list them.
+      - name: Generate token for sibling repos
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.WQC_APP_ID }}
+          private-key: ${{ secrets.WQC_APP_PRIVATE_KEY }}
+          owner: world-qc
+          repositories: wqc-core,wqc-node,wqc-stark-engine
+
+      - name: Resolve sibling commits
+        id: siblings
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          set -euo pipefail
+          for pair in core:wqc-core node:wqc-node stark:wqc-stark-engine; do
+            sha="$(gh api "repos/world-qc/${pair#*:}/commits/main" --jq .sha)"
+            if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "Could not resolve ${pair#*:} main" >&2
+              exit 1
+            fi
+            echo "${pair#*:}: $sha"
+            echo "${pair%%:*}=$sha" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Resolve and validate tag
         id: tag
@@ -121,6 +153,7 @@ jobs:
         with:
           repository: world-qc/wqc-core
           path: wqc-core
+          ref: ${{ needs.check-tag.outputs.core_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-node
@@ -128,6 +161,7 @@ jobs:
         with:
           repository: world-qc/wqc-node
           path: wqc-node
+          ref: ${{ needs.check-tag.outputs.node_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-stark-engine
@@ -135,6 +169,7 @@ jobs:
         with:
           repository: world-qc/wqc-stark-engine
           path: wqc-stark-engine
+          ref: ${{ needs.check-tag.outputs.stark_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Install Rust
@@ -300,6 +335,7 @@ jobs:
         with:
           repository: world-qc/wqc-core
           path: wqc-core
+          ref: ${{ needs.check-tag.outputs.core_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-node
@@ -307,6 +343,7 @@ jobs:
         with:
           repository: world-qc/wqc-node
           path: wqc-node
+          ref: ${{ needs.check-tag.outputs.node_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-stark-engine
@@ -314,6 +351,7 @@ jobs:
         with:
           repository: world-qc/wqc-stark-engine
           path: wqc-stark-engine
+          ref: ${{ needs.check-tag.outputs.stark_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Install Rust
@@ -494,6 +532,7 @@ jobs:
         with:
           repository: world-qc/wqc-core
           path: wqc-core
+          ref: ${{ needs.check-tag.outputs.core_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-node
@@ -501,6 +540,7 @@ jobs:
         with:
           repository: world-qc/wqc-node
           path: wqc-node
+          ref: ${{ needs.check-tag.outputs.node_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Checkout wqc-stark-engine
@@ -508,6 +548,7 @@ jobs:
         with:
           repository: world-qc/wqc-stark-engine
           path: wqc-stark-engine
+          ref: ${{ needs.check-tag.outputs.stark_sha }}
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Install build dependencies
@@ -614,6 +655,12 @@ jobs:
           name: ${{ needs.check-tag.outputs.tag }}
           generate_release_notes: true
           body: |
+            ## Built from
+
+            - [`wqc-core`](https://github.com/world-qc/wqc-core/commit/${{ needs.check-tag.outputs.core_sha }}) `${{ needs.check-tag.outputs.core_sha }}`
+            - [`wqc-node`](https://github.com/world-qc/wqc-node/commit/${{ needs.check-tag.outputs.node_sha }}) `${{ needs.check-tag.outputs.node_sha }}`
+            - [`wqc-stark-engine`](https://github.com/world-qc/wqc-stark-engine/commit/${{ needs.check-tag.outputs.stark_sha }}) `${{ needs.check-tag.outputs.stark_sha }}`
+
             ## macOS
 
             The macOS app and disk image are signed with Developer ID Application and notarized by Apple. Open `WQC Miner.app`.
