@@ -104,7 +104,7 @@ Remote admin access: prefer an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 …`) rat
 | macOS / Linux | UDS (`WQC_CONNECTION_MODE=uds`) | `unix:/path/to/wqc-core.sock` |
 | Windows | TCP (`WQC_CONNECTION_MODE=tcp`) | `http://127.0.0.1:13000` (default) |
 
-On Windows, `wqc-core` reads `WQC_CORE_TCP_PORT` (default `3000`; miner defaults to `13000` to avoid clashing with the admin UI on `3000`).
+On Windows, `wqc-core` reads `WQC_CORE_TCP_PORT` (default `3000`; miner defaults to `13000` to avoid clashing with the admin UI on `3000`), and listens only on the loopback: the miner passes `WQC_CORE_TCP_HOST=127.0.0.1`. Core has no auth, so nothing else on the machine's network may reach it.
 
 ## Binary layout (release)
 

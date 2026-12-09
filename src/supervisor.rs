@@ -621,13 +621,11 @@ impl Supervisor {
         forward_env_if_set(&mut cmd, "WQC_PCS_MMCS_GROUP_CHUNK");
         forward_env_if_set(&mut cmd, "WQC_PCS_MEMORY_ESTIMATE_SCALE");
 
-        if cfg!(unix) {
-            cmd.env("WQC_CONNECTION_MODE", "uds");
-            cmd.env("WQC_SOCKET_PATH", &socket_path);
-        } else {
-            cmd.env("WQC_CONNECTION_MODE", "tcp");
-            cmd.env("WQC_CORE_TCP_PORT", self.settings.core_tcp_port.to_string());
-        }
+        cmd.envs(core_transport_env(
+            cfg!(unix),
+            &socket_path,
+            self.settings.core_tcp_port,
+        ));
 
         tracing::info!("starting wqc-core: {}", core_bin.display());
         let mut child = cmd.spawn().map_err(|err| {
@@ -849,8 +847,48 @@ async fn stop_child(child: &mut Child) {
     }
 }
 
+/// How core listens: on Unix a socket file only the miner's user reaches; on
+/// Windows, where it cannot, TCP on the loopback only (the node calls
+/// `127.0.0.1`). Core has no auth, so nothing else on the machine's network may
+/// reach it.
+fn core_transport_env(
+    unix: bool,
+    socket_path: &std::path::Path,
+    tcp_port: u16,
+) -> Vec<(&'static str, std::ffi::OsString)> {
+    if unix {
+        vec![
+            ("WQC_CONNECTION_MODE", "uds".into()),
+            ("WQC_SOCKET_PATH", socket_path.as_os_str().to_owned()),
+        ]
+    } else {
+        vec![
+            ("WQC_CONNECTION_MODE", "tcp".into()),
+            ("WQC_CORE_TCP_HOST", "127.0.0.1".into()),
+            ("WQC_CORE_TCP_PORT", tcp_port.to_string().into()),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // On Windows core listens on TCP, and only on the loopback: on every
+    // interface, a machine on the same network could keep it computing.
+    #[test]
+    fn core_listens_on_the_loopback_without_a_socket_file() {
+        let sock = std::path::Path::new("/tmp/core.sock");
+        let tcp: std::collections::HashMap<_, _> =
+            core_transport_env(false, sock, 13000).into_iter().collect();
+        assert_eq!(tcp["WQC_CONNECTION_MODE"], "tcp");
+        assert_eq!(tcp["WQC_CORE_TCP_HOST"], "127.0.0.1");
+        assert_eq!(tcp["WQC_CORE_TCP_PORT"], "13000");
+        let uds: std::collections::HashMap<_, _> =
+            core_transport_env(true, sock, 13000).into_iter().collect();
+        assert_eq!(uds["WQC_CONNECTION_MODE"], "uds");
+        assert_eq!(uds["WQC_SOCKET_PATH"], sock.as_os_str());
+        assert!(!uds.contains_key("WQC_CORE_TCP_HOST"));
+    }
+
     use std::time::Duration;
 
     use super::*;
