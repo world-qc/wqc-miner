@@ -874,6 +874,8 @@ fn core_transport_env(
 mod tests {
     // On Windows core listens on TCP, and only on the loopback: on every
     // interface, a machine on the same network could keep it computing.
+    // This checks the list, not the child: it holds while core is started in
+    // one place only, with every entry of core_transport_env set on it.
     #[test]
     fn core_listens_on_the_loopback_without_a_socket_file() {
         let sock = std::path::Path::new("/tmp/core.sock");
