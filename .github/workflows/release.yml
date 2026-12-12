@@ -73,6 +73,21 @@ jobs:
             echo "${pair%%:*}=$sha" >> "$GITHUB_OUTPUT"
           done
 
+      # wqc-node takes wqc-sv-stark from git through its Cargo.lock, and the
+      # builds are --locked, so the bundle's node uses the commit that lock
+      # names. Refuse a release whose notes would name another.
+      - name: Check wqc-node's locked stark-engine
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          NODE_SHA: ${{ steps.siblings.outputs.node }}
+          STARK_SHA: ${{ steps.siblings.outputs.stark }}
+        run: |
+          set -euo pipefail
+          gh api -H "Accept: application/vnd.github.raw" \
+            "repos/world-qc/wqc-node/contents/Cargo.lock?ref=$NODE_SHA" > "$RUNNER_TEMP/wqc-node.Cargo.lock"
+          .github/scripts/check-stark-lock.sh "$RUNNER_TEMP/wqc-node.Cargo.lock" "$STARK_SHA"
+
       - name: Resolve and validate tag
         id: tag
         shell: bash
