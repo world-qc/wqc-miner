@@ -90,7 +90,8 @@ cmd_notarize() {
     --apple-id "$APPLE_ID" \
     --team-id "$APPLE_TEAM_ID" \
     --password "$APPLE_APP_PASSWORD" \
-    --wait
+    --wait \
+    --timeout 30m
   # Notarization is not resubmitted; only the ticket fetch and check repeat.
   retry xcrun stapler staple "$dmg"
   retry xcrun stapler validate "$dmg"
