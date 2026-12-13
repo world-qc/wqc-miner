@@ -496,6 +496,9 @@ jobs:
             "dist/wqc-miner-mac-universal.dmg"
 
       - name: Notarize disk image
+        # notarytool --timeout bounds the wait for Apple; this also bounds a
+        # stalled upload or connection (v0.17.1 hung here for 6 hours).
+        timeout-minutes: 45
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
