@@ -40,6 +40,7 @@ Large two-site products are multiplied on the GPU. Bond splits of any sweep that
 | `WQC_MAX_MEMORY_GB` | settings (`max_memory_gb`) |
 | `WQC_TN_BACKEND` | settings |
 | `WQC_P2P_LISTEN_PORT` | settings |
+| `WQC_HTTP_HOST` | `127.0.0.1`: the node's admin API (`/status`, `/metrics`, `/health`) is on the loopback only, so a Prometheus on another machine cannot scrape it |
 | `WQC_HTTP_PORT` | settings |
 | `WQC_DATABASE_URL` | `sqlite:{data_dir}/node.db` |
 
