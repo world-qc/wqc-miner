@@ -670,7 +670,7 @@ impl Supervisor {
                 "WQC_P2P_LISTEN_PORT",
                 self.settings.p2p_listen_port.to_string(),
             )
-            .env("WQC_HTTP_PORT", self.settings.node_http_port.to_string())
+            .envs(node_http_env(self.settings.node_http_port))
             .env("WQC_DATABASE_URL", db_url);
         forward_env_if_set(&mut cmd, "WQC_PCS_TIMEOUT_SECS");
 
@@ -870,6 +870,16 @@ fn core_transport_env(
     }
 }
 
+/// Where the node's admin API listens: the loopback only, where the miner
+/// reads `/status`. It shows the machine's load, memory and capacity, and a
+/// node older than `WQC_HTTP_HOST` ignores it and binds every interface.
+fn node_http_env(port: u16) -> Vec<(&'static str, std::ffi::OsString)> {
+    vec![
+        ("WQC_HTTP_HOST", "127.0.0.1".into()),
+        ("WQC_HTTP_PORT", port.to_string().into()),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     // On Windows core listens on TCP, and only on the loopback: on every
@@ -889,6 +899,15 @@ mod tests {
         assert_eq!(uds["WQC_CONNECTION_MODE"], "uds");
         assert_eq!(uds["WQC_SOCKET_PATH"], sock.as_os_str());
         assert!(!uds.contains_key("WQC_CORE_TCP_HOST"));
+    }
+
+    // The node's admin API shows the machine's load, memory and capacity:
+    // the miner reads it on the loopback, and nothing else on the network may.
+    #[test]
+    fn node_admin_api_listens_on_the_loopback() {
+        let env: std::collections::HashMap<_, _> = node_http_env(18080).into_iter().collect();
+        assert_eq!(env["WQC_HTTP_HOST"], "127.0.0.1");
+        assert_eq!(env["WQC_HTTP_PORT"], "18080");
     }
 
     use std::time::Duration;
